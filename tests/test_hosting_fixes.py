@@ -158,6 +158,7 @@ def test_production_settings_are_checked():
         mongo_url="mongodb://u:p@mongo:27017", payments_provider="razorpay", razorpay_key_id="rzp_live_x",
         razorpay_key_secret="s", razorpay_webhook_secret="whsec", payouts_provider="manual",
         email_provider="brevo", brevo_api_key="k", member_contacts_provider="database",
+        rate_limit_storage_uri="mongodb://u:p@mongo:27017",
     )
     assert good.production_problems() == []
 

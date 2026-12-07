@@ -207,7 +207,7 @@ PATIENT = {"name": "Ravi Kumar", "age": 52, "gender": "male", "relation": "self"
 def book_and_pay(client, doctor_id, start_at=None, member=MEMBER, mode="video") -> dict:
     start_at = start_at or first_free_slot(client, doctor_id)
     r = client.post("/appointments", headers=member,
-                    json={"doctor_id": doctor_id, "start_at": start_at, "mode": mode, "patient": PATIENT})
+                    json={"doctor_id": doctor_id, "start_at": start_at, "mode": mode, "patient": PATIENT, "consent": True})
     assert r.status_code == 201, r.text
     b = r.json()
     assert pay(client, b["razorpay_order_id"], b["amount_paise"]).status_code == 200

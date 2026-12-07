@@ -84,7 +84,7 @@ def _expire_stale_holds(db: Database, doctor_id: ObjectId, start: datetime, end:
 # --- Booking ----------------------------------------------------------------
 
 def create_hold(db: Database, *, doctor_id: ObjectId, member_id: str, start_at: datetime, mode: str,
-                patient: dict) -> dict:
+                patient: dict, consent: dict | None = None) -> dict:
     s = get_settings()
     now = db_now()
     with doctor_lock(db, doctor_id) as doctor:
@@ -104,6 +104,7 @@ def create_hold(db: Database, *, doctor_id: ObjectId, member_id: str, start_at: 
             "doctor": {"id": doctor["_id"], "full_name": doctor["full_name"], "specialties": doctor["specialties"]},
             "member_id": member_id,
             "patient": patient,
+            "consent": consent,
             "mode": mode,
             "start_at": slot.start_at,
             "end_at": slot.end_at,

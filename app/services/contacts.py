@@ -20,6 +20,7 @@ MEMBER_PREFIX = "member:"
 class Contact:
     phone: str | None = None
     email: str | None = None
+    whatsapp_opt_in: bool = False
 
 
 class ContactNotFound(LookupError):
@@ -36,8 +37,9 @@ class InMemoryContactSource(MemberContactSource):
     def __init__(self, contacts: dict[str, Contact] | None = None) -> None:
         self._contacts = dict(contacts or {})
 
-    def add(self, member_id: str, *, phone: str | None = None, email: str | None = None) -> None:
-        self._contacts[str(member_id)] = Contact(phone=phone, email=email)
+    def add(self, member_id: str, *, phone: str | None = None, email: str | None = None,
+            whatsapp_opt_in: bool = False) -> None:
+        self._contacts[str(member_id)] = Contact(phone=phone, email=email, whatsapp_opt_in=whatsapp_opt_in)
 
     def get(self, member_id: str) -> Contact | None:
         return self._contacts.get(str(member_id))
@@ -64,10 +66,12 @@ class DatabaseContactSource(MemberContactSource):
         except (InvalidId, TypeError):
             pass
         doc = get_db()[s.members_collection].find_one(
-            {"_id": {"$in": ids}}, {s.member_email_field: 1, s.member_phone_field: 1})
+            {"_id": {"$in": ids}},
+            {s.member_email_field: 1, s.member_phone_field: 1, s.member_whatsapp_opt_in_field: 1})
         if doc is None:
             return None
-        return Contact(phone=doc.get(s.member_phone_field), email=doc.get(s.member_email_field))
+        return Contact(phone=doc.get(s.member_phone_field), email=doc.get(s.member_email_field),
+                       whatsapp_opt_in=bool(doc.get(s.member_whatsapp_opt_in_field)))
 
 
 class PlatformContactSource(MemberContactSource):

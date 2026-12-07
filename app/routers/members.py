@@ -3,28 +3,34 @@
 import re
 from datetime import date
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from pymongo import DESCENDING
 from pymongo.errors import DuplicateKeyError
 
 from app.config import get_settings
 from app.db import now, oid
-from app.deps import DB, Member
+from app.deps import DB, Member, client_ip
 from app.models import AppointmentStatus, DoctorStatus
 from app.schemas.booking import (
     AppointmentOut,
+    CONSENT_TEXT,
+    CONSENT_VERSION,
     BookIn,
     BookingOut,
     CancelIn,
     DaySlotsOut,
     DoctorCard,
+    MemberContactIn,
     RescheduleIn,
     ReviewIn,
     SlotOut,
     ist_label,
 )
+from app.ratelimit import booking_limit, limiter
+from app.schemas.clinical import PrescriptionOut
 from app.serializers import appointment_out, doctor_card
 from app.services import appointments as appt_svc
+from app.services import clinical
 from app.services.slots import day_slots, leave_on, next_available
 
 router = APIRouter(tags=["Member: consult"])
@@ -112,13 +118,24 @@ def _mine(db: DB, appointment_id: str, member: Member) -> dict:
     return a
 
 
+@router.get("/consent-text")
+def consent_text() -> dict:
+    """The consent wording to show next to the checkbox when booking."""
+    return {"version": CONSENT_VERSION, "text": CONSENT_TEXT}
+
+
 @router.post("/appointments", response_model=BookingOut, status_code=201)
-def book(body: BookIn, db: DB, member: Member) -> BookingOut:
+@limiter.limit(booking_limit)
+def book(body: BookIn, db: DB, member: Member, request: Request) -> BookingOut:
     """Holds the slot for a few minutes and returns a Razorpay order to pay.
     The booking is confirmed when Razorpay's webhook reports the payment."""
+    consent = {"type": "explicit" if body.consent else "implied", "version": CONSENT_VERSION,
+               "given_at": now(), "given_by_member_id": member.sub,
+               "on_behalf": body.patient.relation != "self" or body.patient.age < 18,
+               "relation": body.patient.relation, "ip": client_ip(request)}
     a = appt_svc.create_hold(
         db, doctor_id=oid(body.doctor_id, "Doctor"), member_id=member.sub, start_at=body.start_at,
-        mode=body.mode, patient=body.patient.model_dump(),
+        mode=body.mode, patient=body.patient.model_dump(), consent=consent,
     )
     out = appointment_out(a)
     return BookingOut(**out.model_dump(), razorpay_key_id=get_settings().razorpay_key_id, amount_paise=a["fee_paise"])
@@ -147,13 +164,15 @@ def get_appointment(appointment_id: str, db: DB, member: Member) -> AppointmentO
 
 
 @router.patch("/appointments/{appointment_id}/reschedule", response_model=AppointmentOut)
-def reschedule(appointment_id: str, body: RescheduleIn, db: DB, member: Member) -> AppointmentOut:
+@limiter.limit(booking_limit)
+def reschedule(request: Request, appointment_id: str, body: RescheduleIn, db: DB, member: Member) -> AppointmentOut:
     a = _mine(db, appointment_id, member)
     return appointment_out(appt_svc.reschedule(db, a, body.start_at, member.sub))
 
 
 @router.post("/appointments/{appointment_id}/cancel", response_model=AppointmentOut)
-def cancel(appointment_id: str, body: CancelIn, db: DB, member: Member) -> AppointmentOut:
+@limiter.limit(booking_limit)
+def cancel(request: Request, appointment_id: str, body: CancelIn, db: DB, member: Member) -> AppointmentOut:
     """Full refund up to the cut-off before the consult; no refund after it."""
     a = _mine(db, appointment_id, member)
     if a["status"] not in (AppointmentStatus.BOOKED, AppointmentStatus.PENDING_PAYMENT):
@@ -177,3 +196,61 @@ def review(appointment_id: str, body: ReviewIn, db: DB, member: Member) -> dict:
         raise HTTPException(409, "You've already reviewed this consult")
     db.doctors.update_one({"_id": a["doctor_id"]}, {"$inc": {"rating_sum": body.rating, "rating_count": 1}})
     return {"ok": True}
+
+
+@router.get("/appointments/{appointment_id}/prescription", response_model=PrescriptionOut)
+def my_prescription(appointment_id: str, db: DB, member: Member) -> PrescriptionOut:
+    """The latest prescription for the consult, with a short-lived PDF link."""
+    a = _mine(db, appointment_id, member)
+    rx = clinical.latest_prescription(db, a["_id"])
+    if rx is None:
+        raise HTTPException(404, "The doctor hasn't issued a prescription for this consult")
+    return PrescriptionOut(**clinical.to_out(rx))
+
+
+@router.get("/prescriptions/verify/{prescription_no}", tags=["Public"])
+def verify_prescription(prescription_no: str, db: DB, code: str = Query(min_length=12, max_length=64)) -> dict:
+    """For pharmacies: the number and the code printed on the PDF confirm it is genuine and current."""
+    return clinical.verify(db, prescription_no, code)
+
+
+# --- Member contact details for SMS / WhatsApp -------------------------------------------
+
+def _member_filter(member_id: str) -> dict:
+    from bson import ObjectId
+    from bson.errors import InvalidId
+
+    try:
+        return {"_id": {"$in": [member_id, ObjectId(member_id)]}}
+    except (InvalidId, TypeError):
+        return {"_id": member_id}
+
+
+@router.get("/me/contact", tags=["Member: profile"])
+def get_contact(db: DB, member: Member) -> dict:
+    s = get_settings()
+    doc = db[s.members_collection].find_one(_member_filter(member.sub)) or {}
+    return {"email": doc.get(s.member_email_field), "phone": doc.get(s.member_phone_field),
+            "whatsapp_opt_in": bool(doc.get(s.member_whatsapp_opt_in_field))}
+
+
+@router.put("/me/contact", tags=["Member: profile"])
+def put_contact(body: MemberContactIn, db: DB, member: Member) -> dict:
+    """Mobile number for booking SMS, and opt-in for WhatsApp alerts (WhatsApp requires explicit opt-in)."""
+    from app.services.messaging import normalize_in_mobile
+
+    s = get_settings()
+    phone = None
+    if body.phone:
+        phone = normalize_in_mobile(body.phone)
+        if phone is None:
+            raise HTTPException(422, "Enter a 10-digit Indian mobile number")
+        phone = "+" + phone
+    if body.whatsapp_opt_in and not phone:
+        raise HTTPException(422, "Add a mobile number to get WhatsApp alerts")
+    res = db[s.members_collection].update_one(_member_filter(member.sub), {"$set": {
+        s.member_phone_field: phone, s.member_whatsapp_opt_in_field: body.whatsapp_opt_in,
+        "whatsapp_opt_in_at": now() if body.whatsapp_opt_in else None}})
+    if res.matched_count == 0:
+        raise HTTPException(404, "Member account not found")
+    return {"phone": phone, "whatsapp_opt_in": body.whatsapp_opt_in}

@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from app.db import now, oid
 from app.deps import DB, client_ip
 from app.models import ApplicationStatus
-from app.ratelimit import applications_limit, limiter
+from app.ratelimit import applications_limit, limiter, otp_limit
 from app.schemas.applications import (
     DOCUMENT_KINDS,
     ApplicationCreated,
@@ -132,6 +132,7 @@ class EmailVerifyIn(BaseModel):
 
 
 @router.post("/{application_id}/email/send-code", status_code=202)
+@limiter.limit(otp_limit)
 def send_email_code(application_id: str, db: DB, token: Token, request: Request) -> dict:
     """Send an OTP to the email on the application to prove ownership."""
     app = _load(db, application_id, token)
@@ -148,6 +149,7 @@ def send_email_code(application_id: str, db: DB, token: Token, request: Request)
 
 
 @router.post("/{application_id}/email/verify", response_model=ApplicationOut)
+@limiter.limit(otp_limit)
 def verify_email(application_id: str, body: EmailVerifyIn, db: DB, token: Token, request: Request) -> ApplicationOut:
     """Verify the OTP and mark the application email as confirmed."""
     app = _load(db, application_id, token)

@@ -99,6 +99,12 @@ INDEXES: dict[str, list[IndexModel]] = {
     "reviews": [IndexModel("appointment_id", unique=True), IndexModel("doctor_id")],
     "profile_change_requests": [IndexModel([("status", ASCENDING), ("created_at", ASCENDING)]), IndexModel("doctor_id")],
     "audit_log": [IndexModel([("entity_type", ASCENDING), ("entity_id", ASCENDING)]), IndexModel("action")],
+    "consultation_notes": [IndexModel("appointment_id", unique=True), IndexModel("doctor_id")],
+    "prescriptions": [
+        IndexModel([("appointment_id", ASCENDING), ("version", ASCENDING)], unique=True),
+        IndexModel("prescription_no", unique=True),
+        IndexModel("member_id"),
+    ],
     "outbox": [IndexModel([("status", ASCENDING), ("due_at", ASCENDING)]), IndexModel("appointment_id")],
 }
 

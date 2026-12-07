@@ -92,9 +92,10 @@ def provider() -> PaymentsProvider:
     return _provider
 
 
-def verify_webhook_signature(body: bytes, signature: str | None) -> bool:
-    if not signature:
+def verify_webhook_signature(body: bytes, signature: str | None, secret: str | None = None) -> bool:
+    """HMAC-SHA256 of the raw body with the webhook secret (Razorpay and RazorpayX use the same scheme)."""
+    secret = (secret if secret is not None else get_settings().razorpay_webhook_secret).encode()
+    if not signature or not secret:
         return False
-    secret = get_settings().razorpay_webhook_secret.encode()
     expected = hmac.new(secret, body, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, signature)

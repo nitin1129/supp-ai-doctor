@@ -8,7 +8,7 @@ from app.config import get_settings
 from app.db import now
 from app.deps import DB, client_ip
 from app.models import DoctorStatus
-from app.ratelimit import forgot_password_limit, limiter, login_limit
+from app.ratelimit import forgot_password_limit, limiter, login_limit, otp_limit
 from app.security import (
     create_access_token,
     hash_password,
@@ -140,6 +140,7 @@ class OtpVerifyIn(BaseModel):
 
 
 @router.post("/otp/request", status_code=202)
+@limiter.limit(otp_limit)
 def otp_request(body: OtpRequestIn, db: DB, request: Request) -> dict:
     """Send a sign-in code. Always 202 — reveals nothing about registered emails."""
     email = body.email.strip().lower()
@@ -151,6 +152,7 @@ def otp_request(body: OtpRequestIn, db: DB, request: Request) -> dict:
 
 
 @router.post("/otp/verify", response_model=TokenOut)
+@limiter.limit(otp_limit)
 def otp_verify(body: OtpVerifyIn, db: DB, request: Request) -> TokenOut:
     """Exchange a sign-in code for a bearer token."""
     email = body.email.strip().lower()

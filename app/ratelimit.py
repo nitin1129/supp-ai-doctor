@@ -35,6 +35,18 @@ def forgot_password_limit() -> str:
     return get_settings().rate_limit_forgot_password
 
 
+def booking_limit() -> str:
+    return get_settings().rate_limit_booking
+
+
+def prescription_limit() -> str:
+    return get_settings().rate_limit_prescription
+
+
+def otp_limit() -> str:
+    return get_settings().rate_limit_otp
+
+
 def rate_limit_exceeded(request: Request, exc: RateLimitExceeded) -> JSONResponse:
     # Same {"detail": ...} shape as the API's other errors.
     return JSONResponse({"detail": "Too many requests. Please wait a minute and try again."}, status_code=429)

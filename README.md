@@ -80,15 +80,24 @@ SUPPAI_MONGO_URL=mongodb://localhost:27017 pytest   # against a real MongoDB (us
 | `GET /doctor/appointments?date=&days=` | Today (`days=1`), next 7 days (`days=7`), calendar |
 | `PATCH /doctor/appointments/{id}/status` | `completed`, or `no_show` from 10 min after the start |
 | `POST /doctor/appointments/{id}/cancel` | Cancel one booked consult before it starts (`{"reason"}`, shown to the patient); full refund |
+| `GET · PUT /doctor/appointments/{id}/notes` | Consultation record (complaints, history, examination, diagnosis, advice); earlier versions kept |
+| `POST · GET /doctor/appointments/{id}/prescription` | Issue (or re-issue) an e-prescription; PDF + content hash; TPG drug-list rules enforced |
+| `GET /doctor/payouts` | The doctor's payouts: pending, in transit, paid (with UTR) |
 | **Member** | |
 | `GET /doctors?specialty=&pincode=&mode=` | Find a doctor (only doctors who have set hours); soonest availability first, then rating and experience |
 | `GET /doctors/{id}/slots?date=` | One day's slots; booked ones come back `available: false` |
-| `POST /appointments` | Hold the slot 5 min and get a Razorpay order |
+| `GET /consent-text` | Consent wording to show with the booking checkbox |
+| `POST /appointments` | Hold the slot 5 min and get a Razorpay order; `"consent": true` records explicit consent, omitted records implied consent |
+| `GET /appointments/{id}/prescription` | Latest prescription with a 5-minute PDF link |
+| `GET · PUT /me/contact` | Member's mobile number and WhatsApp opt-in |
+| `GET /prescriptions/verify/{no}?code=` | Public check for pharmacies (number + code printed on the PDF) |
 | `GET /appointments` · `GET /appointments/{id}` | Track → Consults |
 | `PATCH /appointments/{id}/reschedule` | Until 4 h before |
 | `POST /appointments/{id}/cancel` | Booked or awaiting-payment consults only; full refund until 4 h before, none after |
 | `POST /appointments/{id}/review` | 1–5 stars after a completed consult |
 | `POST /payments/razorpay/webhook` | Marks paid; idempotent |
+| `POST /payments/razorpayx/webhook` | Payout processed / reversed / failed; idempotent |
+| `GET /admin/payouts?status=` · `POST …/{id}/retry` · `POST …/{id}/mark-paid` | Payout list, retry a failed or reversed payout, record a manual transfer with its UTR |
 
 ## How MongoDB is used
 
@@ -99,6 +108,7 @@ SUPPAI_MONGO_URL=mongodb://localhost:27017 pytest   # against a real MongoDB (us
 | `doctor_users`, `password_tokens` | Doctor logins and one-time set-password links (only hashes are stored). |
 | `doctor_leave` | Days off, unique per doctor and date. |
 | `appointments` | Bookings, with a doctor snapshot in `doctor` and the timeline embedded in `events`. |
+| `consultation_notes`, `prescriptions` | One notes record per consult (with revisions); prescriptions are versioned and never edited. |
 | `payouts`, `reviews`, `profile_change_requests` | One payout and one review per appointment (unique indexes). |
 | `payment_webhook_events`, `audit_log`, `outbox`, `counters` | Webhook idempotency, admin audit, notification queue, SA-DOC numbering. |
 | `otp_codes` | 6-digit HMAC-SHA256 hashed codes (plain code never stored); TTL 1 h. |
@@ -149,9 +159,39 @@ These fill gaps in the v1 doc. All the numbers are settings in `.env`.
 - **Payouts:** `SUPPAI_PAYOUTS_PROVIDER=manual` keeps them `queued` for finance to pay by hand; `razorpayx` sends them.
 - **Production guard:** with `SUPPAI_ENV=production` the API and worker list every unsafe or missing setting and refuse to start.
 
+## Clinical records (Telemedicine Practice Guidelines 2020)
+
+- **Consent:** every booking stores a consent record (version, time, IP, and whether the member booked for
+  someone else). With `"consent": true` from a checkbox showing `GET /consent-text` it is explicit; if the
+  field is left out it is implied, since the patient started the teleconsultation (TPG 2020). `false` is refused.
+- **Notes:** the doctor saves a consultation record from the start of the consult until 72 h after it.
+  Set `SUPPAI_REQUIRE_RECORD_TO_COMPLETE=true` once the dashboard has the forms, so Done needs notes or a prescription.
+- **Prescriptions:** each medicine is tagged List O, A or B. On video consults, List B needs a follow-up
+  (an earlier completed consult with the same doctor and patient in the last 6 months, or the doctor
+  records where they saw the patient). The doctor confirms nothing from the prohibited list is prescribed.
+  In-clinic consults aren't teleconsultations, so the lists don't restrict them. A re-issue creates the
+  next version and withdraws the earlier one. The PDF carries the doctor's registration number and a
+  verification code.
+- Prescriptions are signed electronically by the logged-in doctor, not with a Class 3 digital signature
+  certificate (DSC). Add a DSC/eSign provider if your pharmacy partners need one.
+
+## Payouts
+
+`queued → sending → sent → processed` (money reached the bank; UTR stored), or `failed` / `reversed`
+(admin alert, then `retry`). With `SUPPAI_PAYOUTS_PROVIDER=manual`, finance pays from `GET /admin/payouts?status=queued`
+and records each transfer with `mark-paid`.
+
+## SMS and WhatsApp
+
+Every notification is emailed. SMS (MSG91) and WhatsApp (Meta Cloud API) are sent too when the message
+is mapped to an approved template in `SUPPAI_SMS_TEMPLATES` / `SUPPAI_WHATSAPP_TEMPLATES` and the person
+has an Indian mobile number (WhatsApp also needs their opt-in). Each channel is recorded on the outbox
+row, so retries don't send twice. Variables you can use in templates: `doctor`, `patient`, `who`,
+`when`, `mode`, `link`, `url` (video link), `reference`, `prescription_no`, `amount`, `minutes`, `reason`.
+
 ## Not built yet
 
-- E-prescriptions and consultation notes (expected by the Telemedicine Practice Guidelines 2020) and patient consent capture before the consult.
-- RazorpayX payout webhooks. The worker sends queued payouts (`queued → sending → sent | failed`, one idempotency key per payout; `SUPPAI_PAYOUTS_PROVIDER=razorpayx`), but final settlement (`payout.processed` / `reversed`) is not tracked yet. The RazorpayX adapter has not been run against the live API.
-- SMS and WhatsApp senders (email works). Indian SMS needs DLT-registered templates.
-- Rate limits (slowapi, per client IP) are on application create/submit, doctor login and forgot-password; settings `SUPPAI_RATE_LIMIT_*`. Counters are per process unless `SUPPAI_RATE_LIMIT_STORAGE_URI` points at a shared store.
+- A Class 3 DSC/eSign on prescriptions, and sending prescriptions straight to a pharmacy (needs the
+  patient's explicit consent under the TPG).
+- The RazorpayX and WhatsApp adapters follow the providers' documented APIs but haven't been run against
+  the live services: test them in RazorpayX test mode and with a WhatsApp test number first.
