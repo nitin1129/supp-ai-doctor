@@ -31,7 +31,7 @@ def _held(client, db):
     d = onboard_doctor(client, db)
     r = client.post("/appointments", headers=MEMBER, json={
         "doctor_id": d["doctor_id"], "start_at": first_free_slot(client, d["doctor_id"]), "mode": "video",
-        "patient": PATIENT})
+        "patient": PATIENT, "consent": True})
     assert r.status_code == 201, r.text
     return d, r.json()
 

@@ -118,6 +118,16 @@ def render(template: str, payload: dict, appt: dict | None, audience: str) -> tu
             return ("You missed your consult",
                     f"Our records show you didn't join your consult with {who} on {when}. "
                     f"You can book a new slot at {s.public_site_url}/dashboard/diagnose" + SIGN_OFF)
+        case "prescription_ready":
+            again = " (updated)" if int(p.get("version") or 1) > 1 else ""
+            return (f"Your prescription from {who}{again}",
+                    f"{who} has issued your prescription {p.get('prescription_no', '')}{again} for the consult on "
+                    f"{when}. View and download it at {track}" + SIGN_OFF)
+        case "payout_reversed":
+            return ("Payout reversed",
+                    f"Payout {p.get('payout_id')} of {_inr(p.get('net_paise'))} to {p.get('doctor_name')} was "
+                    f"reversed by the bank: {p.get('reason') or 'no reason given'}. Check the bank details and retry it "
+                    f"from Admin → Payouts.")
         case "review_request":
             return (f"How was your consult with {who}?",
                     f"We hope your consult with {who} helped. Rate it in a few seconds at {track}" + SIGN_OFF)
@@ -141,3 +151,30 @@ def _fmt_iso(value: str | None) -> str:
         return ist_label(datetime.fromisoformat(value))
     except ValueError:
         return value
+
+
+def message_vars(template: str, payload: dict, appt: dict | None, audience: str) -> dict:
+    """Short values for SMS/WhatsApp template variables. DLT variables are at most 30 characters."""
+    s = get_settings()
+    p = payload or {}
+
+    def cut(v, n=30):
+        v = "" if v is None else str(v)
+        return v if len(v) <= n else v[: n - 1] + "…"
+
+    track, dash = f"{s.public_site_url}/dashboard/track", f"{s.public_site_url}/doctor"
+    v = {
+        "doctor": cut(appt["doctor"]["full_name"] if appt else ""),
+        "patient": cut((appt.get("patient") or {}).get("name") if appt else ""),
+        "who": cut(_who(appt, audience)),
+        "when": cut(ist_label(appt["start_at"]).replace(" IST", "") if appt else ""),
+        "mode": "video" if appt and appt["mode"] == "video" else "clinic",
+        "link": track if audience == "member" else dash,
+        "url": p.get("url", ""),
+        "reference": cut(p.get("reference")),
+        "prescription_no": cut(p.get("prescription_no")),
+        "amount": cut(_inr(p.get("refund_paise") if "refund_paise" in p else (appt or {}).get("amount_paid_paise"))),
+        "minutes": cut(p.get("minutes_before")),
+        "reason": cut(p.get("reason")),
+    }
+    return v

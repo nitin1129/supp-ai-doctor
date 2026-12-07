@@ -83,6 +83,7 @@ class ProfileOut(BaseModel):
     registration_council: str | None
     rating: float | None
     rating_count: int
+    whatsapp_opt_in: bool = False
     pending_changes: list[dict] = []
 
 
@@ -97,6 +98,12 @@ class ProfileIn(BaseModel):
     clinic_pincode: str | None = Field(default=None, pattern=r"^[1-9]\d{5}$")
     fee_inr: int | None = Field(default=None, ge=0, le=100000)
     specialties: list[str] | None = Field(default=None, min_length=1)
+    whatsapp_opt_in: bool | None = Field(default=None, description="Get booking alerts on WhatsApp at the mobile on file")
+
+
+class MemberContactIn(BaseModel):
+    phone: str | None = Field(default=None, description="Indian mobile number for SMS/WhatsApp alerts")
+    whatsapp_opt_in: bool = False
 
 
 # --- Appointments ------------------------------------------------------------
@@ -109,11 +116,31 @@ class Patient(BaseModel):
     concern: str | None = Field(default=None, max_length=1000)
 
 
+CONSENT_VERSION = "tpg2020-v1"
+CONSENT_TEXT = (
+    "I consent to a consultation with a registered medical practitioner through SuppAI "
+    "(by video, or in person for clinic visits). I understand that a teleconsultation has limits, "
+    "that the doctor may ask me to visit in person, and that my consultation records are kept "
+    "confidential. If I am booking for someone else, I am their guardian or have their permission."
+)
+
+
 class BookIn(BaseModel):
     doctor_id: str
     start_at: datetime = Field(description="Slot start exactly as returned by /doctors/{id}/slots")
     mode: Literal["video", "clinic"]
     patient: Patient
+    consent: bool = Field(
+        description="Patient's explicit consent (Telemedicine Practice Guidelines 2020). Show CONSENT_TEXT "
+                    "from GET /consent-text with a checkbox; must be true.",
+    )
+
+    @field_validator("consent")
+    @classmethod
+    def _consented(cls, v: bool) -> bool:
+        if v is not True:
+            raise ValueError("The patient's consent to the consultation is required")
+        return v
 
     @field_validator("start_at")
     @classmethod

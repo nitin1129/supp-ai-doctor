@@ -23,7 +23,7 @@ from app.db import get_db
 from app.db import now as db_now
 from app.models import AppointmentStatus, status_fields
 from app.security import decrypt, mask
-from app.services import contacts, notify, payments, payouts, templates, video
+from app.services import contacts, messaging, notify, payments, payouts, templates, video
 from app.services.audit import appointment_event
 from app.services.outbox import enqueue
 
@@ -72,23 +72,75 @@ def _resolve(recipient: str | None) -> contacts.Contact | None:
         from bson import ObjectId
 
         d = get_db().doctors.find_one({"_id": ObjectId(recipient.removeprefix(DOCTOR_PREFIX))},
-                                      {"email": 1, "mobile": 1})
+                                      {"email": 1, "mobile": 1, "whatsapp_opt_in": 1})
         if d is None or not d.get("email"):
             raise contacts.ContactNotFound(f"No contact details for {recipient}")
-        return contacts.Contact(email=d["email"], phone=d.get("mobile"))
+        return contacts.Contact(email=d["email"], phone=d.get("mobile"), whatsapp_opt_in=bool(d.get("whatsapp_opt_in")))
     if recipient == "ops":
         ops = get_settings().ops_email
         return contacts.Contact(email=ops or None)
     return None
 
 
-def deliver_message(row: dict) -> None:
-    """Resolves the recipient, then sends.
+def deliver_message(row: dict, db: Database | None = None) -> None:
+    """Resolves the recipient, then sends by email, SMS and WhatsApp.
 
+    SMS goes out when the template is mapped in SUPPAI_SMS_TEMPLATES and the
+    recipient has an Indian mobile number; WhatsApp also needs the recipient's
+    opt-in. Each channel that succeeds is recorded on the outbox row, so a retry
+    (after another channel's temporary error) doesn't send it twice. A
+    channel's permanent error is recorded and doesn't block the others.
     An unknown member or doctor raises ContactNotFound, so the row is retried
     with backoff and marked failed after MAX_ATTEMPTS.
     """
-    send(row, _resolve(row.get("recipient")))
+    db = db if db is not None else get_db()
+    contact = _resolve(row.get("recipient"))
+    done = set(row.get("delivered") or [])
+
+    def mark(channel: str, error: str | None = None) -> None:
+        update: dict = {"$addToSet": {"delivered": channel}}
+        if error:
+            update["$set"] = {f"channel_errors.{channel}": error[:500]}
+        db.outbox.update_one({"_id": row["_id"]}, update)
+        done.add(channel)
+
+    email_error: notify.PermanentFailure | None = None
+    if not done & {"email", "email_failed"}:
+        try:
+            send(row, contact)
+            mark("email")
+        except notify.PermanentFailure as e:
+            email_error = e
+            mark("email_failed", error=str(e))
+
+    delivered_other = bool(done & {"sms", "whatsapp"})
+    mobile = messaging.normalize_in_mobile(contact.phone) if contact else None
+    if not mobile:
+        if email_error:
+            raise email_error
+        return
+    template = row["template"]
+    wants_sms = messaging.sms_configured(template) and not done & {"sms", "sms_failed"}
+    wants_wa = (messaging.whatsapp_configured(template) and contact.whatsapp_opt_in
+                and not done & {"whatsapp", "whatsapp_failed"})
+    if not (wants_sms or wants_wa):
+        if email_error:
+            raise email_error
+        return
+    appt = db.appointments.find_one({"_id": row["appointment_id"]}) if row.get("appointment_id") else None
+    variables = templates.message_vars(template, row.get("payload") or {}, appt, _audience(row.get("recipient")))
+    for channel, wanted, sender in (("sms", wants_sms, messaging.send_sms), ("whatsapp", wants_wa, messaging.send_whatsapp)):
+        if not wanted:
+            continue
+        try:
+            sender(mobile, template, variables)
+            mark(channel)
+            delivered_other = True
+        except notify.PermanentFailure as e:
+            log.error("%s for outbox %s failed permanently: %s", channel, row["_id"], e)
+            mark(f"{channel}_failed", error=str(e))
+    if email_error and not delivered_other:
+        raise email_error
 
 
 def _job_create_video_room(db: Database, row: dict) -> None:
@@ -262,7 +314,7 @@ def _process(db: Database, row: dict, now: datetime) -> None:
         if row["channel"] == "job":
             JOBS[row["template"]](db, row)
         elif _still_relevant(db, row):
-            deliver_message(row)
+            deliver_message(row, db)
         db.outbox.update_one({"_id": row["_id"]}, {"$set": {"status": "sent", "sent_at": now}})
     except notify.PermanentFailure as e:  # e.g. invalid address or API key: retrying won't help
         log.error("Outbox %s failed permanently: %s", row["_id"], e)

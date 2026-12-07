@@ -12,6 +12,8 @@ os.environ.setdefault("SUPPAI_MONGO_URL", "mongomock://")
 os.environ.setdefault("SUPPAI_MONGO_DB", "suppai_test")
 os.environ["SUPPAI_STORAGE_DIR"] = tempfile.mkdtemp(prefix="suppai-test-")
 os.environ["SUPPAI_PAYMENTS_PROVIDER"] = "fake"
+# Older tests mark consults Done without notes; tests/test_clinical.py covers the rule.
+os.environ["SUPPAI_REQUIRE_RECORD_TO_COMPLETE"] = "false"
 os.environ["SUPPAI_JWT_SECRET"] = "test-secret-that-is-at-least-32-bytes-long"
 
 import pytest  # noqa: E402
@@ -207,7 +209,7 @@ PATIENT = {"name": "Ravi Kumar", "age": 52, "gender": "male", "relation": "self"
 def book_and_pay(client, doctor_id, start_at=None, member=MEMBER, mode="video") -> dict:
     start_at = start_at or first_free_slot(client, doctor_id)
     r = client.post("/appointments", headers=member,
-                    json={"doctor_id": doctor_id, "start_at": start_at, "mode": mode, "patient": PATIENT})
+                    json={"doctor_id": doctor_id, "start_at": start_at, "mode": mode, "patient": PATIENT, "consent": True})
     assert r.status_code == 201, r.text
     b = r.json()
     assert pay(client, b["razorpay_order_id"], b["amount_paise"]).status_code == 200

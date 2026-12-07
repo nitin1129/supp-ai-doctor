@@ -273,3 +273,76 @@ def resolve_appointment(appointment_id: str, body: ResolveIn, db: DB, admin: Adm
     audit(db, actor_type="admin", actor_id=admin.sub, action=f"appointment.{body.outcome}",
           entity_type="appointment", entity_id=a["_id"], data={"note": body.note})
     return appointment_out(a)
+
+
+# --- Payouts ---------------------------------------------------------------------------
+
+def _payout_out(p: dict, doctor_names: dict) -> dict:
+    return {
+        "id": str(p["_id"]), "doctor_id": str(p["doctor_id"]), "doctor_name": doctor_names.get(p["doctor_id"]),
+        "appointment_id": str(p["appointment_id"]), "status": p["status"],
+        "gross_inr": p["gross_paise"] / 100, "commission_inr": p["commission_paise"] / 100, "net_inr": p["net_paise"] / 100,
+        "provider_payout_id": p.get("provider_payout_id"), "provider_status": p.get("provider_status"),
+        "utr": p.get("utr"), "last_error": p.get("last_error"), "attempts": p.get("attempts", 0),
+        "created_at": p["created_at"], "sent_at": p.get("sent_at"), "processed_at": p.get("processed_at"),
+        "paid_by": p.get("paid_by"),
+    }
+
+
+@router.get("/payouts")
+def list_payouts(
+    db: DB, admin: Admin,
+    status: Literal["queued", "sending", "sent", "processed", "failed", "reversed"] | None = None,
+    doctor_id: str | None = None, limit: int = Query(default=100, ge=1, le=500),
+) -> dict:
+    """Payouts to doctors, newest first, with totals for the filter."""
+    q: dict = {}
+    if status:
+        q["status"] = status
+    if doctor_id:
+        q["doctor_id"] = oid(doctor_id, "Doctor")
+    rows = list(db.payouts.find(q).sort("created_at", DESCENDING).limit(limit))
+    names = {d["_id"]: d["full_name"] for d in db.doctors.find({"_id": {"$in": list({r["doctor_id"] for r in rows})}},
+                                                              {"full_name": 1})}
+    total = sum(r["net_paise"] for r in db.payouts.find(q, {"net_paise": 1}))
+    return {"items": [_payout_out(r, names) for r in rows], "total_net_inr": total / 100}
+
+
+@router.post("/payouts/{payout_id}/retry")
+def retry_payout(payout_id: str, db: DB, admin: Admin) -> dict:
+    """Send a failed or reversed payout again (after fixing the doctor's bank details)."""
+    from app.services.payouts import new_idempotency_key
+
+    p = db.payouts.find_one_and_update(
+        {"_id": oid(payout_id, "Payout"), "status": {"$in": ["failed", "reversed"]}},
+        {"$set": {"status": "queued", "idempotency_key": new_idempotency_key(), "attempts": 0,
+                  "next_attempt_at": None, "provider_payout_id": None, "provider_status": None},
+         "$push": {"retries": {"by": admin.sub, "at": now()}}},
+        return_document=ReturnDocument.AFTER,
+    )
+    if p is None:
+        raise HTTPException(409, "Only failed or reversed payouts can be retried")
+    audit(db, actor_type="admin", actor_id=admin.sub, action="payout.retried", entity_type="payout", entity_id=p["_id"])
+    return {"id": str(p["_id"]), "status": p["status"]}
+
+
+class MarkPaidIn(BaseModel):
+    utr: str = Field(min_length=6, max_length=40, description="Bank reference of the transfer you made")
+    note: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/payouts/{payout_id}/mark-paid")
+def mark_payout_paid(payout_id: str, body: MarkPaidIn, db: DB, admin: Admin) -> dict:
+    """Record a payout finance made by hand (SUPPAI_PAYOUTS_PROVIDER=manual, or after a failure)."""
+    t = now()
+    p = db.payouts.find_one_and_update(
+        {"_id": oid(payout_id, "Payout"), "status": {"$in": ["queued", "failed", "reversed"]}},
+        {"$set": {"status": "processed", "utr": body.utr, "processed_at": t, "paid_at": t,
+                  "paid_by": "manual", "manual_note": body.note, "marked_by": admin.sub}},
+        return_document=ReturnDocument.AFTER,
+    )
+    if p is None:
+        raise HTTPException(409, "Only queued, failed or reversed payouts can be marked paid")
+    audit(db, actor_type="admin", actor_id=admin.sub, action="payout.marked_paid", entity_type="payout",
+          entity_id=p["_id"], data={"utr": body.utr, "note": body.note})
+    return {"id": str(p["_id"]), "status": p["status"], "utr": p["utr"]}

@@ -8,6 +8,7 @@ from app.config import get_settings
 from app.db import now
 from app.deps import DB, client_ip
 from app.security import create_access_token
+from app.ratelimit import limiter, otp_limit
 from app.services import otp
 
 router = APIRouter(prefix="/auth/member", tags=["Member auth"])
@@ -38,6 +39,7 @@ class MemberTokenOut(BaseModel):
 
 
 @router.post("/otp/request", status_code=202)
+@limiter.limit(otp_limit)
 def otp_request(body: OtpRequestIn, db: DB, request: Request) -> dict:
     """Send a sign-in / sign-up code. Always 202."""
     s = get_settings()
@@ -50,6 +52,7 @@ def otp_request(body: OtpRequestIn, db: DB, request: Request) -> dict:
 
 
 @router.post("/otp/verify", response_model=MemberTokenOut)
+@limiter.limit(otp_limit)
 def otp_verify(body: OtpVerifyIn, db: DB, request: Request) -> MemberTokenOut:
     """Exchange a code for a bearer token, creating the account on first use."""
     s = get_settings()

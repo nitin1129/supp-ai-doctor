@@ -58,3 +58,28 @@ def test_limits_are_per_ip(client, monkeypatch):
     assert _create(client).status_code == 429
     other = TestClient(app, client=("203.0.113.9", 50000))
     assert _create(other).status_code == 201
+
+
+def test_booking_limited_per_ip(client, db, monkeypatch):
+    from tests.conftest import MEMBER, PATIENT, first_free_slot
+
+    monkeypatch.setattr(get_settings(), "rate_limit_booking", "2/minute")
+    d = onboard_doctor(client, db)
+    body = {"doctor_id": d["doctor_id"], "start_at": first_free_slot(client, d["doctor_id"]), "mode": "video",
+            "patient": PATIENT, "consent": True}
+    assert client.post("/appointments", headers=MEMBER, json=body).status_code == 201
+    assert client.post("/appointments", headers=MEMBER, json=body).status_code == 409  # slot held, but counted
+    assert client.post("/appointments", headers=MEMBER, json=body).status_code == 429
+
+
+def test_otp_request_limited_per_ip(client, monkeypatch):
+    monkeypatch.setattr(get_settings(), "rate_limit_otp", "2/minute")
+    for i in range(2):
+        assert client.post("/auth/member/otp/request", json={"email": f"m{i}@example.com"}).status_code == 202
+    assert client.post("/auth/member/otp/request", json={"email": "m9@example.com"}).status_code == 429
+
+
+def test_production_requires_shared_rate_limit_store():
+    from app.config import Settings
+
+    assert any("RATE_LIMIT_STORAGE_URI" in p for p in Settings(env="production").production_problems())

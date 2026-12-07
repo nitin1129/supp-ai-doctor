@@ -60,9 +60,17 @@ required setting is missing or still at its dev value (fake payments, log-only e
 2. **Frontend (suppai.in):** call `https://api.suppai.in`. Its origin must be in `SUPPAI_CORS_ORIGINS`.
    Doctor set-password emails link to `https://suppai.in/doctor/set-password?token=…`, so that page must
    read `token` and `POST /auth/doctor/set-password`.
-3. **Admin and member tokens:** the main SuppAI auth service signs them with `SUPPAI_JWT_SECRET`
+3. **RazorpayX (only with `SUPPAI_PAYOUTS_PROVIDER=razorpayx`):** webhook URL
+   `https://api.suppai.in/payments/razorpayx/webhook`, events `payout.processed`, `payout.reversed`,
+   `payout.failed`, `payout.rejected`, secret = `SUPPAI_RAZORPAYX_WEBHOOK_SECRET`.
+4. **SMS / WhatsApp (optional):** register sender ID and templates on your DLT portal, add them in MSG91
+   with their DLT template IDs, and get WhatsApp templates approved in Meta Business Manager. Then fill
+   `SUPPAI_SMS_*` / `SUPPAI_WHATSAPP_*` and restart. Until then everything goes by email.
+5. **Frontend checklist:** booking sends `"consent": true` after showing `GET /consent-text`; the doctor
+   dashboard has Notes and Prescription forms; members can add a mobile number and WhatsApp opt-in at `PUT /me/contact`.
+6. **Admin and member tokens:** the main SuppAI auth service signs them with `SUPPAI_JWT_SECRET`
    (`{"sub": "<user id>", "role": "admin" | "member"}`), or members sign in here with `/auth/member/otp/*`.
-4. **Member contacts:** with `SUPPAI_MEMBER_CONTACTS_PROVIDER=database`, notifications go to the email in
+7. **Member contacts:** with `SUPPAI_MEMBER_CONTACTS_PROVIDER=database`, notifications go to the email in
    the `users` collection. If the main platform keeps members in another collection of the same
    database, set `SUPPAI_MEMBERS_COLLECTION` and the field names.
 

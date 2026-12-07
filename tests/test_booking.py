@@ -21,7 +21,7 @@ from tests.conftest import (
 
 def _book(client, doctor_id, start_at, member=MEMBER, mode="video"):
     return client.post("/appointments", headers=member,
-                       json={"doctor_id": doctor_id, "start_at": start_at, "mode": mode, "patient": PATIENT})
+                       json={"doctor_id": doctor_id, "start_at": start_at, "mode": mode, "patient": PATIENT, "consent": True})
 
 
 def _set_start(db, appt_id, delta: timedelta):
