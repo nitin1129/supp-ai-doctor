@@ -42,7 +42,7 @@ def _sig(key: str, exp: int) -> str:
 
 def signed_url(key: str) -> str:
     exp = int(time.time()) + get_settings().signed_url_seconds
-    return f"/files/{key}?exp={exp}&sig={_sig(key, exp)}"
+    return f"{get_settings().api_base_url.rstrip('/')}/files/{key}?exp={exp}&sig={_sig(key, exp)}"
 
 
 def check_signature(key: str, exp: int, sig: str) -> bool:

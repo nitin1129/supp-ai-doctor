@@ -5,6 +5,7 @@ resolves that id to a phone number and email here, just before sending.
 
 SUPPAI_MEMBER_CONTACTS_PROVIDER picks the source:
   memory    in-process dictionary (development and tests; starts empty)
+  database  the members collection in this service's MongoDB (use this in production)
   platform  the main SuppAI platform (not built yet, see PlatformContactSource)
 """
 
@@ -42,6 +43,33 @@ class InMemoryContactSource(MemberContactSource):
         return self._contacts.get(str(member_id))
 
 
+class DatabaseContactSource(MemberContactSource):
+    """Reads members from SUPPAI_MEMBERS_COLLECTION in this service's database.
+
+    That is where /auth/member/otp/verify creates members, so this works out of
+    the box. If the main SuppAI platform keeps members in the same MongoDB
+    database, point SUPPAI_MEMBERS_COLLECTION and the field settings at it.
+    """
+
+    def get(self, member_id: str) -> Contact | None:
+        from bson import ObjectId
+        from bson.errors import InvalidId
+
+        from app.db import get_db
+
+        s = get_settings()
+        ids: list = [member_id]
+        try:
+            ids.append(ObjectId(member_id))
+        except (InvalidId, TypeError):
+            pass
+        doc = get_db()[s.members_collection].find_one(
+            {"_id": {"$in": ids}}, {s.member_email_field: 1, s.member_phone_field: 1})
+        if doc is None:
+            return None
+        return Contact(phone=doc.get(s.member_phone_field), email=doc.get(s.member_email_field))
+
+
 class PlatformContactSource(MemberContactSource):
     """Production adapter for member contacts held by the main SuppAI platform.
 
@@ -65,6 +93,8 @@ def source() -> MemberContactSource:
         name = get_settings().member_contacts_provider
         if name == "memory":
             _source = InMemoryContactSource()
+        elif name == "database":
+            _source = DatabaseContactSource()
         elif name == "platform":
             _source = PlatformContactSource()
         else:

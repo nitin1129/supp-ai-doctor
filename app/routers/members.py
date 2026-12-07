@@ -29,6 +29,8 @@ from app.services.slots import day_slots, leave_on, next_available
 
 router = APIRouter(tags=["Member: consult"])
 
+SEARCH_CANDIDATES = 300  # doctors ranked per search; raise (or precompute availability) beyond this
+
 PUBLIC_DOCTOR_FIELDS = {"pan_encrypted": 0, "bank_account_encrypted": 0, "aadhaar_last4": 0,
                         "bank_account_last4": 0, "bank_ifsc": 0}
 
@@ -55,7 +57,8 @@ def find_doctors(
 ) -> list[DoctorCard]:
     """Active doctors. With a pincode, in-clinic doctors must be at that pincode;
     video doctors are shown wherever the member is."""
-    query: dict = {"status": DoctorStatus.ACTIVE.value}
+    # Only doctors who have signed in and set weekly hours are bookable, so only they are listed.
+    query: dict = {"status": DoctorStatus.ACTIVE.value, "hours.0": {"$exists": True}}
     if specialty:
         query["specialties"] = {"$regex": re.escape(specialty), "$options": "i"}
     if q:
@@ -71,12 +74,13 @@ def find_doctors(
         query["modes"] = mode
     doctors = (db.doctors.find(query, PUBLIC_DOCTOR_FIELDS)
                .sort([("rating_count", DESCENDING), ("experience_years", DESCENDING), ("_id", 1)])
-               .skip(offset).limit(limit))
+               .limit(SEARCH_CANDIDATES))
     t = now()
     cards = [doctor_card(d, next_available(db, d, t)) for d in doctors]
-    # Doctors with an opening soonest first; those without hours go last.
+    # Soonest opening first across the whole result (not per page); fully booked doctors go last.
+    # sort() is stable, so ties keep the rating/experience order above.
     cards.sort(key=lambda c: (c.next_available_at is None, c.next_available_at or t))
-    return cards
+    return cards[offset:offset + limit]
 
 
 @router.get("/doctors/{doctor_id}", response_model=DoctorCard)
@@ -152,6 +156,8 @@ def reschedule(appointment_id: str, body: RescheduleIn, db: DB, member: Member) 
 def cancel(appointment_id: str, body: CancelIn, db: DB, member: Member) -> AppointmentOut:
     """Full refund up to the cut-off before the consult; no refund after it."""
     a = _mine(db, appointment_id, member)
+    if a["status"] not in (AppointmentStatus.BOOKED, AppointmentStatus.PENDING_PAYMENT):
+        raise HTTPException(409, f"This consult can't be cancelled (it is {a['status']})")
     if a["status"] == AppointmentStatus.BOOKED and a["start_at"] <= now():
         raise HTTPException(409, "The consult has already started")
     pct = appt_svc.member_cancel_refund_percent(a)

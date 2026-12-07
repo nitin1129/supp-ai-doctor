@@ -6,16 +6,20 @@ Stack: FastAPI · MongoDB (pymongo) · Razorpay · argon2 · JWT. Works on a sta
 
 ## Run it
 
+**Production:** see [DEPLOY.md](DEPLOY.md). In short: `cp .env.example .env`, fill it in, `docker compose up -d --build`
+(MongoDB with a password, the API, the worker and Caddy for HTTPS on `API_DOMAIN`).
+
+**Local development:**
+
 ```bash
-cp .env.example .env            # fill SUPPAI_JWT_SECRET and SUPPAI_DATA_ENCRYPTION_KEY
-docker compose up --build       # MongoDB + API on :8000 + worker
-open http://localhost:8000/docs # interactive API docs
+docker compose -f docker-compose.dev.yml up --build   # MongoDB + API on :8000 + worker, fake payments
+open http://localhost:8000/docs                       # interactive API docs
 ```
 
 Without Docker:
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 uvicorn app.main:app --reload   # creates the indexes on startup (or: python -m app.models)
 python -m app.worker            # separate terminal
 ```
@@ -33,10 +37,10 @@ SUPPAI_MONGO_URL=mongodb://localhost:27017 pytest   # against a real MongoDB (us
 |---|---|
 | Admin and member auth | Issued by the main SuppAI auth service. Bearer JWT signed with `SUPPAI_JWT_SECRET`, claims `{"sub": "<user id>", "role": "admin" \| "member"}`. |
 | Doctor auth | Issued here at `/auth/doctor/login`. Claims include `doctor_id` and a token version. Doctor endpoints only ever read `doctor_id` from the token. |
-| Member contact details | Notifications to members are queued with recipient `member:<id>`. Resolve that to phone/email inside `app/worker.py → deliver_message`. |
-| Email / SMS / WhatsApp | `deliver_message` logs by default. Plug in SES/SendGrid and MSG91/Gupshup there. |
+| Member contact details | Notifications to members are queued as `member:<id>` and resolved from the `users` collection (`SUPPAI_MEMBER_CONTACTS_PROVIDER=database`). Doctors are resolved from `doctors`, ops alerts go to `SUPPAI_OPS_EMAIL`. |
+| Email / SMS / WhatsApp | Every notification is emailed through Brevo with the wording in `app/services/templates.py`. SMS/WhatsApp are not sent yet (add MSG91/Gupshup in `app/worker.py → send`). |
 | Video | Jitsi room per appointment (no API key needed). For Daily or Twilio, implement `app/services/video.py`. |
-| Documents | Private local storage with 5-minute signed links. To move to S3, keep the three functions in `app/services/storage.py` and return a presigned URL. |
+| Documents | Private local storage (a Docker volume) with 5-minute signed links on `SUPPAI_API_BASE_URL`. To move to S3, keep the three functions in `app/services/storage.py` and return a presigned URL. |
 | Payments | `SUPPAI_PAYMENTS_PROVIDER=razorpay`. Point a Razorpay webhook at `/payments/razorpay/webhook` for `payment.captured`, `order.paid`, `refund.processed` and `refund.failed`. |
 
 ## API
@@ -74,14 +78,15 @@ SUPPAI_MONGO_URL=mongodb://localhost:27017 pytest   # against a real MongoDB (us
 | `GET · PUT /doctor/hours` | Weekly windows (several per day), slot length, notice |
 | `GET · POST /doctor/leave` · `DELETE /doctor/leave/{id}` | Days off with a patient-facing note; "Take today off" is today's date |
 | `GET /doctor/appointments?date=&days=` | Today (`days=1`), next 7 days (`days=7`), calendar |
-| `PATCH /doctor/appointments/{id}/status` | `completed` or `no_show` |
+| `PATCH /doctor/appointments/{id}/status` | `completed`, or `no_show` from 10 min after the start |
+| `POST /doctor/appointments/{id}/cancel` | Cancel one booked consult before it starts (`{"reason"}`, shown to the patient); full refund |
 | **Member** | |
-| `GET /doctors?specialty=&pincode=&mode=` | Find a doctor; cards include next availability, rating, experience and fee |
+| `GET /doctors?specialty=&pincode=&mode=` | Find a doctor (only doctors who have set hours); soonest availability first, then rating and experience |
 | `GET /doctors/{id}/slots?date=` | One day's slots; booked ones come back `available: false` |
 | `POST /appointments` | Hold the slot 5 min and get a Razorpay order |
 | `GET /appointments` · `GET /appointments/{id}` | Track → Consults |
 | `PATCH /appointments/{id}/reschedule` | Until 4 h before |
-| `POST /appointments/{id}/cancel` | Full refund until 4 h before, none after |
+| `POST /appointments/{id}/cancel` | Booked or awaiting-payment consults only; full refund until 4 h before, none after |
 | `POST /appointments/{id}/review` | 1–5 stars after a completed consult |
 | `POST /payments/razorpay/webhook` | Marks paid; idempotent |
 
@@ -119,7 +124,7 @@ Consistency without transactions:
 | `completed` | completed | Ask for a review; queue the payout minus commission |
 | `no_show` | no_show | Patient didn't join: no refund by default; doctor is paid |
 | `cancelled` | cancelled | Refund per the rules; free the slot |
-| `needs_review` | completed | Doctor didn't mark within 24 h; admin resolves |
+| `needs_review` | processing | Doctor didn't mark within 24 h; admin resolves. The member can't cancel or review until then |
 
 ## Decisions made beyond the flow doc
 
@@ -139,9 +144,14 @@ These fill gaps in the v1 doc. All the numbers are settings in `.env`.
 - **Double booking** is blocked twice: a short per-doctor lease while a booking is checked and written, plus a unique index on `(doctor_id, start_at)` limited to appointments with `holds_slot: true`.
 - **Times** are stored in UTC and returned with an IST label. Weekly hours are IST wall-clock times.
 
+- **Doctors appear in search only once they have set weekly hours** (which needs a password, so they have signed in).
+- **A newer fee/specialty request replaces the doctor's earlier pending one**; fields from the earlier one carry over.
+- **Payouts:** `SUPPAI_PAYOUTS_PROVIDER=manual` keeps them `queued` for finance to pay by hand; `razorpayx` sends them.
+- **Production guard:** with `SUPPAI_ENV=production` the API and worker list every unsafe or missing setting and refuse to start.
+
 ## Not built yet
 
 - E-prescriptions and consultation notes (expected by the Telemedicine Practice Guidelines 2020) and patient consent capture before the consult.
 - RazorpayX payout webhooks. The worker sends queued payouts (`queued → sending → sent | failed`, one idempotency key per payout; `SUPPAI_PAYOUTS_PROVIDER=razorpayx`), but final settlement (`payout.processed` / `reversed`) is not tracked yet. The RazorpayX adapter has not been run against the live API.
-- Real email, SMS and WhatsApp senders, and the production member contact source (`PlatformContactSource` in `app/services/contacts.py`; dev/tests use the in-memory source).
+- SMS and WhatsApp senders (email works). Indian SMS needs DLT-registered templates.
 - Rate limits (slowapi, per client IP) are on application create/submit, doctor login and forgot-password; settings `SUPPAI_RATE_LIMIT_*`. Counters are per process unless `SUPPAI_RATE_LIMIT_STORAGE_URI` points at a shared store.

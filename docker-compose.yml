@@ -1,27 +1,54 @@
+# Production stack for one server: MongoDB, the API, the worker and Caddy (automatic HTTPS).
+#   1. cp .env.example .env   and fill it in
+#   2. point the DNS A record of API_DOMAIN at this server
+#   3. docker compose up -d --build
+# MongoDB and the API are not published to the internet; only Caddy (80/443) is.
+
 services:
   mongo:
     image: mongo:7
-    ports: ["27017:27017"]
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:?set MONGO_ROOT_USER in .env}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}
     volumes: [mongodata:/data/db]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   api:
     build: .
+    restart: unless-stopped
     env_file: .env
-    environment:
-      SUPPAI_MONGO_URL: mongodb://mongo:27017
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
-    ports: ["8000:8000"]
-    depends_on: [mongo]
-    volumes: [storage:/app/storage]
+    depends_on:
+      mongo: {condition: service_healthy}
+    volumes: [storage:/app/storage]   # uploaded doctor documents — back this up
 
   worker:
     build: .
+    restart: unless-stopped
     env_file: .env
-    environment:
-      SUPPAI_MONGO_URL: mongodb://mongo:27017
     command: python -m app.worker
+    healthcheck: {disable: true}
+    depends_on:
+      api: {condition: service_started}
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?set API_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
     depends_on: [api]
 
 volumes:
   mongodata:
   storage:
+  caddydata:
+  caddyconfig:

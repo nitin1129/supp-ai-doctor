@@ -68,20 +68,22 @@ def day_slots(db: Database, doctor: dict, day: date, now: datetime | None = None
     Slots inside the notice period or outside the booking window are dropped.
     """
     s = get_settings()
-    tz = s.tz
     now = now or db_now()
     if day < today_ist(now) or day > today_ist(now) + timedelta(days=s.booking_window_days):
         return []
-    windows = sorted((w for w in doctor.get("hours", []) if w["weekday"] == day.weekday()),
-                     key=lambda w: w["start_min"])
-    if not windows or leave_on(db, doctor["_id"], day):
+    if not any(w["weekday"] == day.weekday() for w in doctor.get("hours", [])) or leave_on(db, doctor["_id"], day):
         return []
-
-    earliest = now + timedelta(minutes=doctor["notice_minutes"])
-    length = timedelta(minutes=doctor["slot_minutes"])
     day_start, day_end = ist_day_bounds(day)
     busy = busy_intervals(db, doctor["_id"], day_start, day_end, now, exclude_appointment_id)
+    return _build_slots(doctor, day, now, busy)
 
+
+def _build_slots(doctor: dict, day: date, now: datetime, busy: list[tuple[datetime, datetime]]) -> list[Slot]:
+    tz = get_settings().tz
+    windows = sorted((w for w in doctor.get("hours", []) if w["weekday"] == day.weekday()),
+                     key=lambda w: w["start_min"])
+    earliest = now + timedelta(minutes=doctor["notice_minutes"])
+    length = timedelta(minutes=doctor["slot_minutes"])
     slots: list[Slot] = []
     for w in windows:
         cursor = datetime.combine(day, _minutes_to_time(w["start_min"]), tzinfo=tz)
@@ -107,10 +109,24 @@ def find_slot(db: Database, doctor: dict, start_at: datetime, now: datetime | No
 
 
 def next_available(db: Database, doctor: dict, now: datetime | None = None, days: int = 14) -> datetime | None:
+    """Earliest free slot in the next `days` days. Two queries per doctor, whatever `days` is."""
+    if not doctor.get("hours"):
+        return None
     now = now or db_now()
+    days = min(days, get_settings().booking_window_days + 1)
     first = today_ist(now)
+    last = first + timedelta(days=days - 1)
+    range_start, _ = ist_day_bounds(first)
+    _, range_end = ist_day_bounds(last)
+    off = {r["date"] for r in db.doctor_leave.find(
+        {"doctor_id": doctor["_id"], "date": {"$gte": first.isoformat(), "$lte": last.isoformat()}}, {"date": 1})}
+    busy = busy_intervals(db, doctor["_id"], range_start, range_end, now)
+    weekdays = {w["weekday"] for w in doctor["hours"]}
     for i in range(days):
-        for slot in day_slots(db, doctor, first + timedelta(days=i), now):
+        day = first + timedelta(days=i)
+        if day.weekday() not in weekdays or day.isoformat() in off:
+            continue
+        for slot in _build_slots(doctor, day, now, busy):
             if slot.available:
                 return slot.start_at
     return None

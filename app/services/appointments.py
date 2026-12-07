@@ -50,7 +50,7 @@ def member_view_status(appt: dict, now: datetime | None = None) -> str:
         case S.BOOKED:
             return "in_progress" if appt["start_at"] - lead <= now < appt["end_at"] else "upcoming"
         case S.NEEDS_REVIEW:
-            return "completed"  # pending admin confirmation; member is not shown the dispute state
+            return "processing"  # with SuppAI support; can't be reviewed or cancelled until resolved
         case _:
             return appt["status"]
 
@@ -317,6 +317,9 @@ def mark_outcome(db: Database, appt: dict, outcome: str, *, actor_type: str, act
         raise HTTPException(422, "Unknown outcome")
     if db_now() < appt["start_at"]:
         raise HTTPException(409, "The consult hasn't started yet")
+    grace = get_settings().no_show_grace_minutes
+    if actor_type == "doctor" and outcome == "no_show" and db_now() < appt["start_at"] + timedelta(minutes=grace):
+        raise HTTPException(409, f"Wait at least {grace} minutes after the start time before marking a no-show")
     extra = {"cancelled_by": "doctor", "cancel_reason": "Doctor did not join"} if outcome == "doctor_no_show" else {}
     before = transition(db, appt["_id"], [S.BOOKED, S.NEEDS_REVIEW], {
         "$set": {**status_fields(OUTCOME_STATUS[outcome]), **extra},

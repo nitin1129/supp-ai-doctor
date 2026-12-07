@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from slowapi.errors import RateLimitExceeded
 
@@ -12,9 +13,8 @@ from app.routers import admin, applications, auth, doctor, member_auth, members,
 from app.services import storage
 
 _s = get_settings()
-_DEV_KEY = "Zm9yLWRldi1vbmx5LWNoYW5nZS1tZS0zMi1ieXRlcyE="
-if _s.env == "production" and (_s.jwt_secret == "change-me" or _s.data_encryption_key == _DEV_KEY):
-    raise RuntimeError("Set SUPPAI_JWT_SECRET and SUPPAI_DATA_ENCRYPTION_KEY before running in production")
+if problems := _s.production_problems():
+    raise RuntimeError("Refusing to start in production:\n  - " + "\n  - ".join(problems))
 
 
 @asynccontextmanager
@@ -28,6 +28,17 @@ app = FastAPI(
     version="1.1.0",
     description="Doctor onboarding, doctor dashboard and member consult booking for suppai.in (MongoDB).",
     lifespan=lifespan,
+    docs_url="/docs" if _s.docs_enabled else None,
+    redoc_url="/redoc" if _s.docs_enabled else None,
+    openapi_url="/openapi.json" if _s.docs_enabled else None,
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_s.cors_origins,
+    allow_credentials=False,  # bearer tokens in the Authorization header, no cookies
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Application-Token"],
+    max_age=600,
 )
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded)

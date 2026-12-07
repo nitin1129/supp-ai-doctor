@@ -5,11 +5,10 @@ sends queued doctor payouts (see app.services.payouts). Each outbox
 entry is claimed atomically (pending → processing), so several workers can run
 side by side. Entries stuck in processing for 10 minutes are retried.
 
-Delivery is pluggable: replace `deliver_message` with your email (SES,
-SendGrid), SMS and WhatsApp (MSG91, Gupshup) senders. Recipients of the form
-"member:<id>" are resolved to contact details through app.services.contacts;
-member contacts live in the main SuppAI platform. "doctor:<id>" recipients are
-not resolved yet.
+Messages are emailed through app.services.notify (Brevo in production) using
+the wording in app.services.templates. "member:<id>" recipients are resolved
+through app.services.contacts, "doctor:<id>" from the doctors collection and
+"ops" from SUPPAI_OPS_EMAIL. SMS/WhatsApp are not wired up yet (see send()).
 """
 
 import logging
@@ -19,37 +18,77 @@ from datetime import datetime, timedelta
 from pymongo import ReturnDocument
 from pymongo.database import Database
 
+from app.config import get_settings
 from app.db import get_db
 from app.db import now as db_now
 from app.models import AppointmentStatus, status_fields
 from app.security import decrypt, mask
-from app.services import contacts, payments, payouts, video
+from app.services import contacts, notify, payments, payouts, templates, video
 from app.services.audit import appointment_event
 from app.services.outbox import enqueue
 
 log = logging.getLogger("suppai.worker")
 MAX_ATTEMPTS = 5
+DOCTOR_PREFIX = "doctor:"
 STUCK_AFTER = timedelta(minutes=10)
 
 
+def _audience(recipient: str | None) -> str:
+    if contacts.is_member_recipient(recipient):
+        return "member"
+    if recipient and recipient.startswith(DOCTOR_PREFIX):
+        return "doctor"
+    if recipient == "ops":
+        return "ops"
+    return "applicant"
+
+
 def send(row: dict, contact: contacts.Contact | None) -> None:
-    """Default sender: logs. Swap in real email/SMS/WhatsApp providers for production."""
+    """Emails the rendered template (Brevo, or the log in dev).
+
+    SMS and WhatsApp are not wired up yet: a phone number is logged but no
+    text is sent. Add MSG91/Gupshup here when you have a DLT-approved sender.
+    """
     to = row["recipient"]
-    if contact is not None:
-        to = f"{to} (email={mask(contact.email)} phone={mask(contact.phone)})"
-    log.info("SEND %s %s → %s %s", row["channel"], row["template"], to, row["payload"])
+    shown = to if contact is None else f"{to} (email={mask(contact.email)} phone={mask(contact.phone)})"
+    log.info("SEND %s %s → %s %s", row["channel"], row["template"], shown, row["payload"])
+
+    email = contact.email if contact is not None else (to if to and "@" in to else None)
+    if not email:
+        log.warning("No email address for %s; %s not emailed", to, row["template"])
+        return
+    appt = None
+    if row.get("appointment_id") is not None:
+        appt = get_db().appointments.find_one({"_id": row["appointment_id"]})
+    subject, text = templates.render(row["template"], row.get("payload") or {}, appt, _audience(to))
+    notify.send_email(email, "", subject, text)
+
+
+def _resolve(recipient: str | None) -> contacts.Contact | None:
+    """member:<id> and doctor:<id> → contact details; "ops" → SUPPAI_OPS_EMAIL; an email stays as it is."""
+    if contacts.is_member_recipient(recipient):
+        return contacts.resolve_recipient(recipient)
+    if recipient and recipient.startswith(DOCTOR_PREFIX):
+        from bson import ObjectId
+
+        d = get_db().doctors.find_one({"_id": ObjectId(recipient.removeprefix(DOCTOR_PREFIX))},
+                                      {"email": 1, "mobile": 1})
+        if d is None or not d.get("email"):
+            raise contacts.ContactNotFound(f"No contact details for {recipient}")
+        return contacts.Contact(email=d["email"], phone=d.get("mobile"))
+    if recipient == "ops":
+        ops = get_settings().ops_email
+        return contacts.Contact(email=ops or None)
+    return None
 
 
 def deliver_message(row: dict) -> None:
-    """Resolves "member:<id>" recipients to contact details, then sends.
+    """Resolves the recipient, then sends.
 
-    An unknown member raises ContactNotFound, so the row is retried with
-    backoff and marked failed after MAX_ATTEMPTS.
+    An unknown member or doctor raises ContactNotFound, so the row is retried
+    with backoff and marked failed after MAX_ATTEMPTS.
     """
-    contact = None
-    if contacts.is_member_recipient(row.get("recipient")):
-        contact = contacts.resolve_recipient(row["recipient"])
-    send(row, contact)
+    send(row, _resolve(row.get("recipient")))
 
 
 def _job_create_video_room(db: Database, row: dict) -> None:
@@ -195,6 +234,8 @@ def _process_payout(db: Database, row: dict, now: datetime) -> None:
 
 
 def process_payouts(db: Database, now: datetime, batch: int = 100) -> int:
+    if get_settings().payouts_provider == "manual":
+        return 0  # finance pays from the payouts collection by hand
     processed = 0
     while processed < batch:
         row = _claim_payout(db, now)
@@ -223,6 +264,10 @@ def _process(db: Database, row: dict, now: datetime) -> None:
         elif _still_relevant(db, row):
             deliver_message(row)
         db.outbox.update_one({"_id": row["_id"]}, {"$set": {"status": "sent", "sent_at": now}})
+    except notify.PermanentFailure as e:  # e.g. invalid address or API key: retrying won't help
+        log.error("Outbox %s failed permanently: %s", row["_id"], e)
+        db.outbox.update_one({"_id": row["_id"]}, {"$set": {
+            "status": "failed", "attempts": row.get("attempts", 0) + 1, "last_error": str(e)[:2000]}})
     except Exception as e:  # retry with backoff
         log.exception("Outbox %s failed", row["_id"])
         attempts = row.get("attempts", 0) + 1
@@ -253,6 +298,8 @@ def run_once(now: datetime | None = None, batch: int = 100, db: Database | None 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if problems := get_settings().production_problems():
+        raise SystemExit("Refusing to start in production:\n  - " + "\n  - ".join(problems))
     log.info("Worker started")
     while True:
         try:

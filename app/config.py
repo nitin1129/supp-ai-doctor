@@ -24,6 +24,12 @@ class Settings(BaseSettings):
 
     # URLs used in emails
     public_site_url: str = "https://suppai.in"
+    # Public URL of this API (used for signed document links), e.g. https://api.suppai.in. Empty: relative links.
+    api_base_url: str = ""
+    # Browser origins allowed to call the API (the suppai.in frontend), comma-separated in .env
+    cors_origins: list[str] = ["http://localhost:3000"]
+    # Interactive API docs at /docs. Turn off in production if you don't want them public.
+    docs_enabled: bool = True
 
     # Private document storage
     storage_dir: str = "./storage/private"
@@ -40,6 +46,7 @@ class Settings(BaseSettings):
     video_room_lead_minutes: int = 10
     reminder_offsets_minutes: list[int] = [24 * 60, 60]
     unmarked_review_after_hours: int = 24
+    no_show_grace_minutes: int = 10  # a doctor can mark a patient no-show only this long after the start
 
     # Money
     commission_percent: float = 15.0
@@ -52,7 +59,8 @@ class Settings(BaseSettings):
     payments_provider: str = "fake"  # "razorpay" in production
 
     # Doctor payouts (RazorpayX uses the Razorpay key id/secret above)
-    payouts_provider: str = "fake"  # "razorpayx" in production
+    # "razorpayx" sends payouts automatically; "manual" leaves them queued for finance to pay and mark by hand.
+    payouts_provider: str = "fake"
     razorpayx_account_number: str = ""  # the RazorpayX business account payouts are sent from
     razorpayx_payout_mode: str = "IMPS"  # IMPS | NEFT | RTGS
 
@@ -77,9 +85,13 @@ class Settings(BaseSettings):
     members_collection: str = "users"
     member_email_field: str = "email"
     member_name_field: str = "name"
+    member_phone_field: str = "phone"
 
-    # Member contact lookup for notifications: "memory" (dev/tests) or "platform"
+    # Member contact lookup for notifications: "memory" (dev/tests), "database" (production) or "platform"
     member_contacts_provider: str = "memory"
+
+    # Where ops alerts go (consults the doctor never marked). Empty: logged only.
+    ops_email: str = ""
 
     # Rate limits per client IP (slowapi / limits syntax, e.g. "10/minute")
     rate_limit_enabled: bool = True
@@ -91,6 +103,38 @@ class Settings(BaseSettings):
     @property
     def tz(self) -> ZoneInfo:
         return ZoneInfo(self.timezone)
+
+    def production_problems(self) -> list[str]:
+        """Settings that are unsafe or would silently do nothing in production."""
+        if self.env != "production":
+            return []
+        p = []
+        if self.jwt_secret == "change-me" or len(self.jwt_secret) < 32:
+            p.append("SUPPAI_JWT_SECRET must be a random string of 32+ characters")
+        if self.data_encryption_key == DEV_ENCRYPTION_KEY:
+            p.append("SUPPAI_DATA_ENCRYPTION_KEY must be your own Fernet key")
+        if self.mongo_url.startswith("mongomock://"):
+            p.append("SUPPAI_MONGO_URL points at the in-memory test database")
+        if self.payments_provider != "razorpay":
+            p.append("SUPPAI_PAYMENTS_PROVIDER must be razorpay")
+        if not (self.razorpay_key_id and self.razorpay_key_secret):
+            p.append("SUPPAI_RAZORPAY_KEY_ID and SUPPAI_RAZORPAY_KEY_SECRET are required")
+        if self.razorpay_webhook_secret in ("", "dev-webhook-secret"):
+            p.append("SUPPAI_RAZORPAY_WEBHOOK_SECRET must match the secret set on the Razorpay webhook")
+        if self.payouts_provider not in ("razorpayx", "manual"):
+            p.append("SUPPAI_PAYOUTS_PROVIDER must be razorpayx or manual (fake marks payouts sent without paying)")
+        if self.payouts_provider == "razorpayx" and not self.razorpayx_account_number:
+            p.append("SUPPAI_RAZORPAYX_ACCOUNT_NUMBER is required for razorpayx payouts")
+        if self.email_provider != "brevo" or not self.brevo_api_key:
+            p.append("SUPPAI_EMAIL_PROVIDER=brevo and SUPPAI_BREVO_API_KEY are required (OTPs and invites are emailed)")
+        if self.member_contacts_provider == "memory":
+            p.append("SUPPAI_MEMBER_CONTACTS_PROVIDER must be database (memory forgets everyone)")
+        if not self.public_site_url.startswith("https://"):
+            p.append("SUPPAI_PUBLIC_SITE_URL must be https")
+        return p
+
+
+DEV_ENCRYPTION_KEY = "Zm9yLWRldi1vbmx5LWNoYW5nZS1tZS0zMi1ieXRlcyE="
 
 
 @lru_cache
