@@ -14,6 +14,7 @@ from app.deps import DB, CurrentDoctor
 from app.models import AppointmentStatus
 from app.schemas.booking import (
     AppointmentOut,
+    DoctorCancelIn,
     HoursIn,
     HoursOut,
     HoursWindow,
@@ -75,6 +76,13 @@ def update_profile(body: ProfileIn, db: DB, doctor: CurrentDoctor) -> ProfileOut
     if data:
         db.doctors.update_one({"_id": doctor["_id"]}, {"$set": data})
     if needs_approval:
+        # One pending request per doctor: a newer one replaces any earlier one (its other fields carry over).
+        carried: dict = {}
+        for old in db.profile_change_requests.find({"doctor_id": doctor["_id"], "status": "pending"}):
+            carried.update(old["changes"])
+        db.profile_change_requests.update_many({"doctor_id": doctor["_id"], "status": "pending"},
+                                               {"$set": {"status": "superseded", "decided_at": now()}})
+        needs_approval = {**carried, **needs_approval}
         db.profile_change_requests.insert_one({"doctor_id": doctor["_id"], "changes": needs_approval,
                                                "status": "pending", "note": None, "decided_by": None,
                                                "decided_at": None, "created_at": now()})
@@ -199,4 +207,18 @@ def set_outcome(appointment_id: str, body: OutcomeIn, db: DB, doctor: CurrentDoc
     if a["status"] == AppointmentStatus.NEEDS_REVIEW:
         raise HTTPException(409, "This appointment is with SuppAI support for review")
     a = appt_svc.mark_outcome(db, a, body.status, actor_type="doctor", actor_id=str(doctor["_id"]))
+    return appointment_out(a)
+
+
+@router.post("/appointments/{appointment_id}/cancel", response_model=AppointmentOut)
+def cancel_appointment(appointment_id: str, body: DoctorCancelIn, db: DB, doctor: CurrentDoctor) -> AppointmentOut:
+    """Cancel one booked consult before it starts. The member gets a full refund and the reason."""
+    a = _mine(db, appointment_id, doctor)
+    if a["status"] != AppointmentStatus.BOOKED:
+        raise HTTPException(409, f"Only booked consults can be cancelled (this one is {a['status']})")
+    if a["start_at"] <= now():
+        raise HTTPException(409, "The consult has already started. Mark it Done or No-show instead.")
+    a = appt_svc.cancel(db, a, by="doctor", actor_id=str(doctor["_id"]), reason=body.reason, refund_percent=100)
+    audit(db, actor_type="doctor", actor_id=str(doctor["_id"]), action="appointment.cancelled_by_doctor",
+          entity_type="appointment", entity_id=a["_id"], data={"reason": body.reason})
     return appointment_out(a)

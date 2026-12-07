@@ -138,6 +138,10 @@ class CancelIn(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
 
 
+class DoctorCancelIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=500, description="Shown to the patient")
+
+
 class ReviewIn(BaseModel):
     rating: int = Field(ge=1, le=5)
     comment: str | None = Field(default=None, max_length=2000)

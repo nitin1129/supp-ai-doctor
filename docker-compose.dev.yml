@@ -1,0 +1,28 @@
+# Local development: MongoDB without a password, API on http://localhost:8000, fake payments, emails in the log.
+#   docker compose -f docker-compose.dev.yml up --build
+services:
+  mongo:
+    image: mongo:7
+    ports: ["127.0.0.1:27017:27017"]
+    volumes: [mongodata-dev:/data/db]
+
+  api:
+    build: .
+    environment:
+      SUPPAI_MONGO_URL: mongodb://mongo:27017
+      SUPPAI_CORS_ORIGINS: '["http://localhost:3000"]'
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on: [mongo]
+    volumes: [storage-dev:/app/storage]
+
+  worker:
+    build: .
+    environment:
+      SUPPAI_MONGO_URL: mongodb://mongo:27017
+    command: python -m app.worker
+    healthcheck: {disable: true}
+    depends_on: [api]
+
+volumes:
+  mongodata-dev:
+  storage-dev:
