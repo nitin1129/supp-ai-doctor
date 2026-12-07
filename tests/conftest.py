@@ -12,8 +12,6 @@ os.environ.setdefault("SUPPAI_MONGO_URL", "mongomock://")
 os.environ.setdefault("SUPPAI_MONGO_DB", "suppai_test")
 os.environ["SUPPAI_STORAGE_DIR"] = tempfile.mkdtemp(prefix="suppai-test-")
 os.environ["SUPPAI_PAYMENTS_PROVIDER"] = "fake"
-# Older tests mark consults Done without notes; tests/test_clinical.py covers the rule.
-os.environ["SUPPAI_REQUIRE_RECORD_TO_COMPLETE"] = "false"
 os.environ["SUPPAI_JWT_SECRET"] = "test-secret-that-is-at-least-32-bytes-long"
 
 import pytest  # noqa: E402

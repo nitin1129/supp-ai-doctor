@@ -129,7 +129,8 @@ def consent_text() -> dict:
 def book(body: BookIn, db: DB, member: Member, request: Request) -> BookingOut:
     """Holds the slot for a few minutes and returns a Razorpay order to pay.
     The booking is confirmed when Razorpay's webhook reports the payment."""
-    consent = {"version": CONSENT_VERSION, "given_at": now(), "given_by_member_id": member.sub,
+    consent = {"type": "explicit" if body.consent else "implied", "version": CONSENT_VERSION,
+               "given_at": now(), "given_by_member_id": member.sub,
                "on_behalf": body.patient.relation != "self" or body.patient.age < 18,
                "relation": body.patient.relation, "ip": client_ip(request)}
     a = appt_svc.create_hold(

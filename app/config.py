@@ -49,8 +49,8 @@ class Settings(BaseSettings):
     no_show_grace_minutes: int = 10  # a doctor can mark a patient no-show only this long after the start
     # Clinical records (TPG 2020): notes/prescriptions can be written or re-issued until this long after the consult
     clinical_records_edit_hours: int = 72
-    # The doctor must save notes or a prescription before marking a consult Done
-    require_record_to_complete: bool = True
+    # Turn on once the doctor dashboard has the Notes/Prescription forms: Done then needs one of them
+    require_record_to_complete: bool = False
 
     # Money
     commission_percent: float = 15.0

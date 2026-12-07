@@ -39,12 +39,11 @@ def test_booking_needs_consent_and_records_it(client, db):
     d = onboard_doctor(client, db)
     body = {"doctor_id": d["doctor_id"], "start_at": first_free_slot(client, d["doctor_id"]), "mode": "video",
             "patient": {**PATIENT, "relation": "parent", "age": 74}}
-    r = client.post("/appointments", headers=MEMBER, json=body)
-    assert r.status_code == 422 and "consent" in r.text
     r = client.post("/appointments", headers=MEMBER, json={**body, "consent": True})
     assert r.status_code == 201
     c = db.appointments.find_one({"_id": ObjectId(r.json()["id"])})["consent"]
-    assert c["version"] == "tpg2020-v1" and c["on_behalf"] is True and c["given_by_member_id"] == "member-1"
+    assert c["type"] == "explicit" and c["version"] == "tpg2020-v1"
+    assert c["on_behalf"] is True and c["given_by_member_id"] == "member-1"
     assert "consent" in client.get("/consent-text").json()["text"]
 
 
@@ -171,3 +170,19 @@ def test_consent_false_is_refused(client, db):
             "patient": PATIENT, "consent": False}
     r = client.post("/appointments", headers=MEMBER, json=body)
     assert r.status_code == 422 and "consent" in r.text
+
+
+def test_booking_without_consent_field_records_implied_consent(client, db):
+    """The current site doesn't send the field yet; bookings must keep working."""
+    d = onboard_doctor(client, db)
+    body = {"doctor_id": d["doctor_id"], "start_at": first_free_slot(client, d["doctor_id"]), "mode": "video",
+            "patient": PATIENT}
+    r = client.post("/appointments", headers=MEMBER, json=body)
+    assert r.status_code == 201
+    assert db.appointments.find_one({"_id": ObjectId(r.json()["id"])})["consent"]["type"] == "implied"
+
+
+def test_done_without_notes_allowed_by_default(client, db):
+    d, b = _started(client, db)
+    r = client.patch(f"/doctor/appointments/{b['id']}/status", headers=d["headers"], json={"status": "completed"})
+    assert r.status_code == 200

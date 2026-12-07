@@ -87,7 +87,7 @@ SUPPAI_MONGO_URL=mongodb://localhost:27017 pytest   # against a real MongoDB (us
 | `GET /doctors?specialty=&pincode=&mode=` | Find a doctor (only doctors who have set hours); soonest availability first, then rating and experience |
 | `GET /doctors/{id}/slots?date=` | One day's slots; booked ones come back `available: false` |
 | `GET /consent-text` | Consent wording to show with the booking checkbox |
-| `POST /appointments` | Hold the slot 5 min and get a Razorpay order; needs `"consent": true` |
+| `POST /appointments` | Hold the slot 5 min and get a Razorpay order; `"consent": true` records explicit consent, omitted records implied consent |
 | `GET /appointments/{id}/prescription` | Latest prescription with a 5-minute PDF link |
 | `GET · PUT /me/contact` | Member's mobile number and WhatsApp opt-in |
 | `GET /prescriptions/verify/{no}?code=` | Public check for pharmacies (number + code printed on the PDF) |
@@ -161,10 +161,11 @@ These fill gaps in the v1 doc. All the numbers are settings in `.env`.
 
 ## Clinical records (Telemedicine Practice Guidelines 2020)
 
-- **Consent:** booking needs `"consent": true` (wording from `GET /consent-text`). The version, time, IP and
-  whether the member booked for someone else (a guardian for a minor) are stored on the appointment.
+- **Consent:** every booking stores a consent record (version, time, IP, and whether the member booked for
+  someone else). With `"consent": true` from a checkbox showing `GET /consent-text` it is explicit; if the
+  field is left out it is implied, since the patient started the teleconsultation (TPG 2020). `false` is refused.
 - **Notes:** the doctor saves a consultation record from the start of the consult until 72 h after it.
-  Marking a consult Done needs notes or a prescription (`SUPPAI_REQUIRE_RECORD_TO_COMPLETE`).
+  Set `SUPPAI_REQUIRE_RECORD_TO_COMPLETE=true` once the dashboard has the forms, so Done needs notes or a prescription.
 - **Prescriptions:** each medicine is tagged List O, A or B. On video consults, List B needs a follow-up
   (an earlier completed consult with the same doctor and patient in the last 6 months, or the doctor
   records where they saw the patient). The doctor confirms nothing from the prohibited list is prescribed.

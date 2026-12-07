@@ -66,8 +66,9 @@ required setting is missing or still at its dev value (fake payments, log-only e
 4. **SMS / WhatsApp (optional):** register sender ID and templates on your DLT portal, add them in MSG91
    with their DLT template IDs, and get WhatsApp templates approved in Meta Business Manager. Then fill
    `SUPPAI_SMS_*` / `SUPPAI_WHATSAPP_*` and restart. Until then everything goes by email.
-5. **Frontend checklist:** booking sends `"consent": true` after showing `GET /consent-text`; the doctor
-   dashboard has Notes and Prescription forms; members can add a mobile number and WhatsApp opt-in at `PUT /me/contact`.
+5. **The current frontend keeps working.** New features (consent checkbox, notes and prescription forms,
+   prescription download, mobile + WhatsApp opt-in) are optional APIs the site can adopt later; see
+   docs/frontend-handoff.md. When the doctor dashboard has the forms, set `SUPPAI_REQUIRE_RECORD_TO_COMPLETE=true`.
 6. **Admin and member tokens:** the main SuppAI auth service signs them with `SUPPAI_JWT_SECRET`
    (`{"sub": "<user id>", "role": "admin" | "member"}`), or members sign in here with `/auth/member/otp/*`.
 7. **Member contacts:** with `SUPPAI_MEMBER_CONTACTS_PROVIDER=database`, notifications go to the email in

@@ -130,16 +130,17 @@ class BookIn(BaseModel):
     start_at: datetime = Field(description="Slot start exactly as returned by /doctors/{id}/slots")
     mode: Literal["video", "clinic"]
     patient: Patient
-    consent: bool = Field(
-        description="Patient's explicit consent (Telemedicine Practice Guidelines 2020). Show CONSENT_TEXT "
-                    "from GET /consent-text with a checkbox; must be true.",
+    consent: bool | None = Field(
+        default=None,
+        description="Explicit consent from a checkbox showing GET /consent-text. If left out, implied consent is "
+                    "recorded (the patient started the teleconsultation, TPG 2020 §3.4). false is refused.",
     )
 
     @field_validator("consent")
     @classmethod
-    def _consented(cls, v: bool) -> bool:
-        if v is not True:
-            raise ValueError("The patient's consent to the consultation is required")
+    def _not_refused(cls, v: bool | None) -> bool | None:
+        if v is False:
+            raise ValueError("The patient must consent to the consultation")
         return v
 
     @field_validator("start_at")
